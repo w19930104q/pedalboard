@@ -99,24 +99,18 @@ public:
   }
 
   long getLengthInSamples() const {
-    double underlyingLengthInSamples = (double)audioFile->getLengthInSamples();
-    double underlyingSampleRate = audioFile->getSampleRateAsDouble();
-
     py::gil_scoped_release release;
     const juce::ScopedReadLock scopedReadLock(objectLock);
-    double length =
-        ((underlyingLengthInSamples * resampler.getTargetSampleRate()) /
-         underlyingSampleRate);
-    if (resampler.getOutputLatency() > 0) {
-      length -= (std::round(resampler.getOutputLatency()) -
-                 resampler.getOutputLatency());
+
+    if (actualResampledLength) {
+      return (long)*actualResampledLength;
     }
-    return (long)length;
+
+    return (long)computeLengthInSamples();
   }
 
   double getDuration() const {
-    // No need for a ScopedReadLock here, as audioFile is const:
-    return audioFile->getDuration();
+    return (double)getLengthInSamples() / getSampleRateAsDouble();
   }
 
   long getNumChannels() const {
@@ -125,7 +119,11 @@ public:
   }
 
   bool exactDurationKnown() const {
-    // No need for a ScopedReadLock here, as audioFile is const:
+    py::gil_scoped_release release;
+    const juce::ScopedReadLock scopedReadLock(objectLock);
+    if (actualResampledLength) {
+      return true;
+    }
     return audioFile->exactDurationKnown();
   }
 
@@ -306,6 +304,7 @@ public:
         resampledBuffer.setSize(resampledBuffer.getNumChannels(),
                                 samplesInResampledBuffer,
                                 /* keepExistingContent */ true);
+        endOfFileReached = true;
         break;
       }
 
@@ -327,6 +326,11 @@ public:
       inputSamplesRequired = 1;
     }
     positionInTargetSampleRate += resampledBuffer.getNumSamples();
+
+    if (endOfFileReached) {
+      actualResampledLength = positionInTargetSampleRate;
+    }
+
     return resampledBuffer;
   }
 
@@ -340,6 +344,23 @@ public:
             "that using multiple concurrent readers on the same AudioFile "
             "object will produce nondeterministic results.");
       }
+
+      if (targetPosition < 0) {
+        throw std::domain_error(
+            "Cannot seek to negative position " +
+            std::to_string(targetPosition) + ".");
+      }
+
+      long long endOfFile;
+      if (actualResampledLength) {
+        endOfFile = *actualResampledLength;
+      } else {
+        endOfFile = computeLengthInSamples();
+      }
+      if (targetPosition > endOfFile) {
+        targetPosition = endOfFile;
+      }
+
       long long positionToSeekToIncludingBuffers = targetPosition;
 
       long long targetPositionInSourceSampleRate =
@@ -363,6 +384,7 @@ public:
           (long long)(floatingPositionInTargetSampleRate);
 
       resampler.reset();
+      endOfFileReached = false;
 
       long long inputSamplesUsed =
           resampler.advanceResamplerState(positionInTargetSampleRate);
@@ -373,10 +395,13 @@ public:
       outputBuffer.setSize(0, 0);
 
       const long long chunkSize = 1024 * 1024;
-      for (long long i = positionInTargetSampleRate; i < targetPosition;
-           i += chunkSize) {
-        long long numSamples = std::min(chunkSize, targetPosition - i);
+      while (positionInTargetSampleRate < targetPosition) {
+        long long prevPosition = positionInTargetSampleRate;
+        long long numSamples =
+            std::min(chunkSize, targetPosition - positionInTargetSampleRate);
         this->readInternal(numSamples);
+        if (positionInTargetSampleRate <= prevPosition)
+          break;
       }
     }
 
@@ -440,12 +465,26 @@ public:
   }
 
 private:
+  long long computeLengthInSamples() const {
+    double underlyingLengthInSamples = (double)audioFile->getLengthInSamples();
+    double underlyingSampleRate = audioFile->getSampleRateAsDouble();
+    double length =
+        ((underlyingLengthInSamples * resampler.getTargetSampleRate()) /
+         underlyingSampleRate);
+    if (resampler.getOutputLatency() > 0) {
+      length -= resampler.getOutputLatency();
+    }
+    return (long long)length;
+  }
+
   const std::shared_ptr<ReadableAudioFile> audioFile;
   StreamResampler<float> resampler;
   juce::AudioBuffer<float> outputBuffer;
   long long positionInTargetSampleRate = 0;
   juce::ReadWriteLock objectLock;
   bool _isClosed = false;
+  bool endOfFileReached = false;
+  std::optional<long long> actualResampledLength = {};
 };
 
 inline py::class_<ResampledReadableAudioFile, AudioFile,
