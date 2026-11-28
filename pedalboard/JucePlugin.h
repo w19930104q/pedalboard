@@ -50,12 +50,17 @@ public:
   virtual ~JucePlugin(){};
 
   void prepare(const juce::dsp::ProcessSpec &spec) override {
-    if (lastSpec.sampleRate != spec.sampleRate ||
-        lastSpec.maximumBlockSize < spec.maximumBlockSize ||
-        spec.numChannels != lastSpec.numChannels) {
+    bool fundamentalChange =
+        lastSpec.sampleRate != spec.sampleRate ||
+        spec.numChannels != lastSpec.numChannels;
+
+    bool needsLargerBuffers =
+        lastSpec.maximumBlockSize < spec.maximumBlockSize;
+
+    if (fundamentalChange || needsLargerBuffers || lastSpec.maximumBlockSize == 0) {
       dspBlock.prepare(spec);
-      lastSpec = spec;
     }
+    lastSpec = spec;
   }
 
   int process(

@@ -56,7 +56,6 @@ inline int process(juce::AudioBuffer<float> &ioBuffer,
   // Actually run the plugins over the ioBuffer, in small chunks, to minimize
   // memory usage:
   int startOfOutputInBuffer = 0;
-  int lastSampleInBuffer = 0;
 
   for (auto plugin : plugins) {
     if (!plugin)
@@ -64,6 +63,12 @@ inline int process(juce::AudioBuffer<float> &ioBuffer,
 
     int pluginSamplesReceived = 0;
 
+    // Block size only controls scheduling granularity (how many samples
+    // are passed to plugin->process() at once). Absolute sample time is
+    // tracked via startOfOutputInBuffer, which shifts only by latency
+    // — not by block boundaries. This keeps latency compensation,
+    // parameter automation timing, and tail length on the same time
+    // baseline regardless of block size.
     unsigned int blockSize = spec.maximumBlockSize;
     for (unsigned int blockStart = startOfOutputInBuffer;
          blockStart < (unsigned int)intendedOutputBufferSize;
@@ -112,6 +117,13 @@ inline int process(juce::AudioBuffer<float> &ioBuffer,
           // Only move the samples received before this latest block was
           // rendered, as audio is right-aligned within blocks by convention.
           int samplesToMove = pluginSamplesReceived - outputSamples;
+
+          // Use absolute sample-time positions for gap consolidation.
+          // outputStart: where the first valid output sample lives.
+          // expectedOutputEnd: right after the current block's output
+          //   within this block.
+          // expectedOutputStart: where the previous output should be
+          //   placed to be right-aligned with the current block's output.
           float *outputStart =
               ioBuffer.getWritePointer(c) + totalOutputLatencySamples;
           float *expectedOutputEnd =
@@ -123,8 +135,9 @@ inline int process(juce::AudioBuffer<float> &ioBuffer,
         }
       }
 
-      lastSampleInBuffer =
-          std::max(lastSampleInBuffer, (int)(blockStart + outputSamples));
+      // Shift the absolute sample-time baseline by the number of
+      // samples consumed by latency. This shift is independent of
+      // block size: only the plugin's actual latency matters.
       startOfOutputInBuffer += missingSamples;
       totalOutputLatencySamples += missingSamples;
 
