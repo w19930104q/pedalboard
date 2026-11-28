@@ -58,6 +58,16 @@ public:
 
   std::vector<std::shared_ptr<Plugin>> &getPlugins() { return plugins; }
 
+  /**
+   * Invalidate cached spec and channel layout on all contained plugins,
+   * recursively. Called after any structural mutation to ensure the next
+   * process call uses a consistent chain snapshot.
+   */
+  void invalidateAllPluginState() {
+    for (auto &plugin : getAllPlugins())
+      plugin->invalidateCachedState();
+  }
+
   /*
    * Get a flat list of all of the plugins contained
    * by this plugin, not including itself.
@@ -134,6 +144,7 @@ inline void init_plugin_container(py::module &m) {
             }
 
             s.getPlugins()[i] = plugin;
+            s.invalidateAllPluginState();
           },
           py::arg("index"), py::arg("plugin"),
           "Replace a plugin at the specified index. Index may be negative. If "
@@ -150,6 +161,7 @@ inline void init_plugin_container(py::module &m) {
               throw py::index_error("index out of range");
             auto &plugins = s.getPlugins();
             plugins.erase(plugins.begin() + i);
+            s.invalidateAllPluginState();
           },
           py::arg("index"),
           "Delete a plugin by its index. Index may be negative. If the index "
@@ -181,6 +193,7 @@ inline void init_plugin_container(py::module &m) {
 
             auto &plugins = s.getPlugins();
             plugins.insert(plugins.begin() + i, plugin);
+            s.invalidateAllPluginState();
           },
           py::arg("index"), py::arg("plugin"),
           "Insert a plugin at the specified index.")
@@ -197,6 +210,7 @@ inline void init_plugin_container(py::module &m) {
             }
 
             s.getPlugins().push_back(plugin);
+            s.invalidateAllPluginState();
           },
           py::arg("plugin"), "Append a plugin to the end of this container.")
       .def(
@@ -208,6 +222,7 @@ inline void init_plugin_container(py::module &m) {
             if (position == plugins.end())
               throw py::value_error("remove(x): x not in list");
             plugins.erase(position);
+            s.invalidateAllPluginState();
           },
           py::arg("plugin"), "Remove a plugin by its value.")
       .def(

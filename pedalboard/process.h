@@ -246,6 +246,14 @@ processFloat32(const py::array_t<float, py::array::c_style> inputArray,
           std::make_unique<std::scoped_lock<std::mutex>>(plugin->mutex));
     }
 
+    // Save snapshots of all plugins before preparing, so we can roll back
+    // if any plugin fails to accept the new chain configuration.
+    std::vector<std::pair<std::shared_ptr<Plugin>, Plugin::PluginSnapshot>>
+        pluginSnapshots;
+    for (auto &plugin : allPlugins) {
+      pluginSnapshots.push_back({plugin, plugin->saveSnapshot()});
+    }
+
     if (reset) {
       for (auto plugin : plugins) {
         if (!plugin)
@@ -259,10 +267,19 @@ processFloat32(const py::array_t<float, py::array::c_style> inputArray,
     spec.maximumBlockSize = static_cast<juce::uint32>(bufferSize);
     spec.numChannels = static_cast<juce::uint32>(ioBuffer.getNumChannels());
 
-    for (auto plugin : plugins) {
-      if (!plugin)
-        continue;
-      plugin->prepare(spec);
+    try {
+      for (auto plugin : plugins) {
+        if (!plugin)
+          continue;
+        plugin->prepare(spec);
+      }
+    } catch (...) {
+      // A plugin failed to prepare with the new chain snapshot.
+      // Roll back all plugins to their previously-known-good state.
+      for (auto &[plugin, snapshot] : pluginSnapshots) {
+        plugin->restoreSnapshot(snapshot);
+      }
+      throw;
     }
 
     // Actually run the process method of all plugins.

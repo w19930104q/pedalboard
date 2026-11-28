@@ -64,6 +64,34 @@ public:
   };
 
   /**
+   * Invalidate all cached state (spec and channel layout), forcing a fresh
+   * prepare and channel layout detection on the next process call.
+   * Called when the containing chain is structurally mutated (bypass, reorder,
+   * re-enable) to prevent inconsistent snapshots of chain configuration.
+   */
+  void invalidateCachedState() {
+    lastSpec = {0};
+    lastChannelLayout = {};
+  }
+
+  /**
+   * Take a snapshot of the current cached state for later rollback.
+   */
+  struct PluginSnapshot {
+    juce::dsp::ProcessSpec spec;
+    std::optional<ChannelLayout> channelLayout;
+  };
+
+  PluginSnapshot saveSnapshot() const {
+    return {lastSpec, lastChannelLayout};
+  }
+
+  void restoreSnapshot(const PluginSnapshot &snapshot) {
+    lastSpec = snapshot.spec;
+    lastChannelLayout = snapshot.channelLayout;
+  }
+
+  /**
    * Get the number of samples of latency introduced by this plugin.
    * This is the number of samples that must be provided to the plugin
    * before meaningful output will be returned.
